@@ -51,7 +51,7 @@
 //   keyAdmin("keyboxInspect", { name, refresh? }) -> { ok, name, deviceId, revocationListAvailable,
 //       refresh:true forces the daemon to re-fetch Google's revocation list (fresh, cache-busted)
 //       before re-checking — the inspector's pull-to-refresh sets it.
-//                                          keys:[{ algorithm, privateKeyPresent, chainLength, linkage,
+//                                          loadError?, keys:[{ algorithm, privateKeyPresent, usedByTeeSim?, loadError?, chainLength, linkage,
 //                                                  rootAuthority, googleSigned, chainVerified, revoked,
 //                                                  revocationChecked,
 //                                                  certs:[{ index, subject, issuer, serial, notBefore,
@@ -60,8 +60,13 @@
 //                                                  revocationStatus, revocationReason, rootAuthority }] }] }
 //       rootAuthority: which trust anchor the chain roots in — "google" (genuine hardware keybox),
 //       "aosp" (software root), "knox", "unknown", or "none". googleSigned/chainVerified/revoked are the
-//       chain-level verdicts the inspector's status banner is built from; revocationChecked is false when
+//       chain-level verdicts the inspector's status banner is built from; usedByTeeSim marks the key(s)
+//       the TA actually signs with (the first rsa and first ecdsa <Key>), and loadError — on such a key,
+//       or top-level when there is none — says why the TA could not load or sign with it; revocationChecked is false when
 //       Google's revocation list could not be fetched (so revoked is not authoritative).
+//   keyAdmin("keyboxCheck", { xml }) -> the keyboxInspect shape for keybox XML NOT yet on disk (the
+//       import sheet's validity check; nothing is written), or { ok:true, parseError } when the text
+//       does not parse. The XML rides in the request body.
 //   keyAdmin("canary")               -> { ok, currentCode, latest:{ code, tag, name,
 //                                          notes, htmlUrl, assets:[{ name, size }] }|null,
 //                                          updateAvailable }
@@ -259,6 +264,8 @@ export async function keyAdmin(action, args = {}) {
       // refresh:true has the daemon re-fetch Google's revocation list (fresh, cache-busted) before
       // re-checking — the keybox inspector's pull-to-refresh sets it.
       return request("GET", "/keybox/inspect" + nameQuery(args) + (args.refresh ? "&refresh=1" : ""));
+    case "keyboxCheck":
+      return request("POST", "/keybox/check", (args && args.xml) || "");
     case "canary":
       return request("GET", "/canary");
     case "canaryInstall":

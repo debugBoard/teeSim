@@ -232,3 +232,53 @@ for (const [re, good, bad] of cases) {
     for (const b of bad) assert.equal(re.test(b), false, `expected ${re} to reject ${JSON.stringify(b)}`);
   });
 }
+
+// ---- keybox validity verdict --------------------------------------------
+import { keyboxIssues } from "../js/domain/keybox-check.js";
+
+function goodKey(over = {}) {
+  return {
+    algorithm: "ecdsa", privateKeyPresent: true, usedByTeeSim: true, chainLength: 3, chainVerified: true,
+    revoked: false, revocationChecked: true, rootAuthority: "google",
+    certs: [{ expired: false }, { expired: false }, { expired: false }], ...over,
+  };
+}
+const kb = (...keys) => ({ ok: true, revocationListAvailable: true, keys });
+const n = (r) => r.issues.length;
+
+test("keyboxIssues: a loadable, Google-rooted, unrevoked keybox is valid", () => {
+  assert.deepEqual(keyboxIssues(kb(goodKey(), goodKey({ algorithm: "rsa", rootAuthority: "knox" }))), { issues: [], warnings: [] });
+});
+
+test("keyboxIssues: flags each failure per key", () => {
+  assert.equal(n(keyboxIssues(kb(goodKey({ revoked: true })))), 1);
+  assert.equal(n(keyboxIssues(kb(goodKey({ privateKeyPresent: false })))), 1);
+  assert.equal(n(keyboxIssues(kb(goodKey({ chainVerified: false })))), 1);
+  assert.equal(n(keyboxIssues(kb(goodKey({ rootAuthority: "aosp" })))), 1);
+  assert.equal(n(keyboxIssues(kb(goodKey({ rootAuthority: "weird" })))), 1);
+  assert.equal(n(keyboxIssues(kb(goodKey({ certs: [{ expired: true }] })))), 1);
+  assert.match(keyboxIssues(kb(goodKey({ revoked: true }))).issues[0], /^ECDSA key: /);
+});
+
+test("keyboxIssues: a key teeSim cannot load is an issue, reported once", () => {
+  const r = keyboxIssues(kb(goodKey({ loadError: "the private key does not match the leaf certificate" })));
+  assert.equal(n(r), 1);
+  assert.match(r.issues[0], /teeSim cannot sign with it .* does not match/);
+  assert.equal(n(keyboxIssues({ ...kb(goodKey({ usedByTeeSim: false })), loadError: "no <Key algorithm=\"rsa\">" })), 1);
+});
+
+test("keyboxIssues: keys the TA never reads do not count", () => {
+  assert.equal(n(keyboxIssues(kb(goodKey(), goodKey({ usedByTeeSim: false, privateKeyPresent: false, revoked: true })))), 0);
+});
+
+test("keyboxIssues: an unavailable revocation list is a warning, not a pass", () => {
+  const r = keyboxIssues({ ...kb(goodKey({ revocationChecked: false })), revocationListAvailable: false });
+  assert.equal(n(r), 0);
+  assert.equal(r.warnings.length, 1);
+});
+
+test("keyboxIssues: parse errors, empty keyboxes and missing data are invalid", () => {
+  assert.equal(keyboxIssues({ ok: true, parseError: "the file is empty" }).issues[0], "The file is empty.");
+  assert.equal(n(keyboxIssues(kb())), 1);
+  assert.equal(n(keyboxIssues(null)), 1);
+});

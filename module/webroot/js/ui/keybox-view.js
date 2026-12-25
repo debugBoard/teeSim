@@ -12,8 +12,14 @@
 //   actions = { onImport(), inspect(name), rename(name), delete(name) }
 //
 // renderKeyboxImport(state, actions) -> HTMLElement   (content for the import sheet)
-//   state   = { importName, importContent, error }
-//   actions = { pickFile(file), setImportName(str), import(), close() }
+//   state   = { importName, importContent, fileName, check, error }
+//             check = null | { status: "pending" | "valid" | "invalid" | "unverified" | "error",
+//                              issues: [str] }   unverified = no problem found, revocation unconfirmed
+//   actions = { pickFile(file), setImportName(str), import(), close(), showCheck() }
+//
+// renderKeyboxCheck(check, opts) -> HTMLElement  (body of the validity modal: tap on the icon, or the
+//   warning on Import). opts = { warn, onCancel(), onProceed(dontWarn) } — warn adds the
+//   "Import anyway" / "Don't warn me again" controls; without it there is a single Close.
 //
 // renderKeyboxInspect(state, actions) -> HTMLElement  (content for the inspect drill-in)
 //   state   = { name, data }   the /keybox/inspect response to pretty-print
@@ -58,14 +64,17 @@ export function renderKeyboxes(mount, state, actions) {
 }
 
 export function renderKeyboxImport(state, actions) {
-  const { importName = "", importContent = "", error = null } = state;
+  const { importName = "", importContent = "", fileName = "", check = null, error = null } = state;
 
   // No `accept` filter: Android's document picker greys out any file whose provider
   // MIME isn't an exact match (a keybox reports text/xml or octet-stream, not the
   // application/xml the filter asks for), so it looked like "no file is selectable".
   // We validate the content after reading instead, so any file can be chosen.
+  // The native input is hidden inside the "Choose file" label so the box can show the picked
+  // name (a re-render would otherwise reset a native input to "No file chosen") and the
+  // validity icon on the opposite side.
   const fileInput = el("input", {
-    class: "input", type: "file",
+    class: "filebox-input", type: "file",
     onchange: (e) => { const f = e.target.files && e.target.files[0]; if (f) actions.pickFile(f); },
   });
   // Bare keystrokes only sync the controller's field; they never re-render, so the
@@ -76,6 +85,12 @@ export function renderKeyboxImport(state, actions) {
     oninput: (e) => actions.setImportName(e.target.value),
   });
 
+  const fileBox = el("div", { class: "input filebox" }, [
+    el("label", { class: "btn small filebox-pick" }, ["Choose file", fileInput]),
+    el("span", { class: "filebox-name" + (fileName ? " mono" : " muted"), text: fileName || "No file chosen" }),
+    checkIcon(check, actions),
+  ]);
+
   return el("div", {}, [
     el("div", { class: "sheet-head" }, [
       el("h2", { text: "Import keybox" }),
@@ -84,10 +99,66 @@ export function renderKeyboxImport(state, actions) {
       ]),
     ]),
     error ? el("div", { class: "banner error" }, [el("div", { text: error })]) : null,
-    el("div", { class: "field" }, [el("span", { class: "field-label", text: "Keybox file" }), fileInput]),
+    el("div", { class: "field" }, [el("span", { class: "field-label", text: "Keybox file" }), fileBox]),
     el("div", { class: "field" }, [el("span", { class: "field-label", text: "Save as" }), nameInput]),
     el("button", { class: "btn primary block sheet-submit", text: "Import", disabled: !importContent, onclick: () => actions.import() }),
     el("p", { class: "field-help", text: "The file is copied into /data/adb/teesim; the name field becomes its filename." }),
+  ]);
+}
+
+// The validity marker inside the file box: a spinner while the daemon checks, then a tick or a
+// cross (or "?" when the check itself failed). Tapping a settled marker opens the details.
+function checkIcon(check, actions) {
+  if (!check) return null;
+  if (check.status === "pending") {
+    return el("span", { class: "filebox-check", role: "status", "aria-label": "Checking keybox" }, [
+      el("span", { class: "spinner", "aria-hidden": "true" }),
+    ]);
+  }
+  const look = {
+    valid: { cls: "good", icon: "✓", label: "Keybox is valid — show details" },
+    invalid: { cls: "bad", icon: "✕", label: "Keybox is not valid — show why" },
+    unverified: { cls: "unknown", icon: "?", label: "Revocation not confirmed — show why" },
+  }[check.status] || { cls: "unknown", icon: "?", label: "Keybox could not be checked — show why" };
+  return el("button", {
+    class: "filebox-check filebox-check--" + look.cls, type: "button",
+    "aria-label": look.label, title: look.label, onclick: () => actions.showCheck(),
+  }, [el("span", { "aria-hidden": "true", text: look.icon })]);
+}
+
+export function renderKeyboxCheck(check, opts = {}) {
+  const { warn = false, onCancel, onProceed } = opts;
+  const status = check ? check.status : "error";
+  const issues = (check && check.issues) || [];
+  const title =
+    status === "valid" ? "Keybox looks valid"
+    : status === "invalid" ? (warn ? "This keybox is not valid" : "Keybox is not valid")
+    : status === "unverified" ? "Revocation not confirmed"
+    : "Keybox could not be checked";
+  const tier = status === "valid" ? "good" : status === "invalid" ? "bad" : "warn";
+
+  const dontWarn = el("input", { type: "checkbox" });
+  return el("div", { class: "kbcheck" }, [
+    el("div", { class: "kbi-verdict kbi-verdict--" + tier }, [
+      el("span", { class: "kbi-verdict-icon", "aria-hidden": "true", text: tier === "good" ? "✓" : tier === "bad" ? "✕" : "?" }),
+      el("div", { class: "kbi-verdict-text" }, [
+        el("div", { class: "kbi-verdict-title", text: title }),
+        status === "valid"
+          ? el("div", { class: "kbi-verdict-sub", text: "teeSim can load and sign with it, every chain roots in a trusted authority and verifies, and Google's revocation list confirms it is not revoked." })
+          : null,
+      ]),
+    ]),
+    issues.length ? el("ul", { class: "kbcheck-issues" }, issues.map((t) => el("li", { text: t }))) : null,
+    warn ? el("p", { class: "modal-msg", text: status === "invalid"
+      ? "It will not work: teeSim cannot use it, or attestations it signs will be rejected. Import it anyway?"
+      : "It may already be revoked. Import it anyway?" }) : null,
+    warn ? el("label", { class: "kbcheck-dontwarn" }, [dontWarn, el("span", { text: "Don't warn me again" })]) : null,
+    el("div", { class: "modal-actions" }, warn
+      ? [
+        el("button", { class: "btn ghost", text: "Cancel", onclick: () => onCancel && onCancel() }),
+        el("button", { class: "btn danger", text: "Import anyway", onclick: () => onProceed && onProceed(dontWarn.checked) }),
+      ]
+      : [el("button", { class: "btn primary", text: "Close", onclick: () => onCancel && onCancel() })]),
   ]);
 }
 
@@ -137,7 +208,9 @@ function keyBlock(k) {
     el("span", { class: "chip mono", text: (k.algorithm || "?").toUpperCase() }),
     el("span", { class: "chip", text: (k.chainLength || 0) + (k.chainLength === 1 ? " cert" : " certs") }),
     linkChip,
-    k.privateKeyPresent
+    k.loadError
+      ? el("span", { class: "chip danger", text: "won't run", title: k.loadError })
+      : k.privateKeyPresent
       ? el("span", { class: "chip good", text: "private key" })
       : el("span", { class: "chip warn", text: "no private key" }),
   ]);
@@ -152,6 +225,10 @@ function verdictOf(k) {
   if (k.revoked) {
     return { tier: "bad", icon: "✕", title: "Revoked by Google",
       sub: "A certificate in this chain is on Google's revocation list — attestations it signs are rejected by Play Integrity." };
+  }
+  if (k.loadError) {
+    return { tier: "bad", icon: "✕", title: "teeSim cannot use this key",
+      sub: capitalizeFirst(k.loadError) + "." };
   }
   if (k.chainVerified === false) {
     return { tier: "bad", icon: "✕", title: "Chain does not verify",
@@ -172,6 +249,10 @@ function verdictOf(k) {
       return { tier: "warn", icon: "?", title: "Unknown root",
         sub: "Chain does not root in a recognized attestation authority" + (unchecked ? " · revocation list unavailable" : "") + "." };
   }
+}
+
+function capitalizeFirst(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function verdictBanner(k) {

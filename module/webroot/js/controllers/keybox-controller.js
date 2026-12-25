@@ -6,15 +6,23 @@
 import { listKeyboxes, importKeybox, renameKeybox, deleteKeybox } from "../data/keybox-io.js";
 import { keyAdmin } from "../data/keyadmin.js";
 import { readRkpProps, setRkpProp, deleteRkpProp, restoreRkpProp } from "../data/rkp-io.js";
-import { renderKeyboxes, renderKeyboxImport, renderKeyboxInspect, fillKeyboxInspect } from "../ui/keybox-view.js";
+import { keyboxIssues } from "../domain/keybox-check.js";
+import { renderKeyboxes, renderKeyboxImport, renderKeyboxInspect, fillKeyboxInspect, renderKeyboxCheck } from "../ui/keybox-view.js";
 import { renderRkpSection } from "../ui/rkp-view.js";
 import { el, toast, confirmDialog, promptDialog, openSheet, openOverlay } from "../ui/dom.js";
 import { attachPullToRefresh } from "../ui/pull-refresh.js";
+
+// Set once the user ticks "Don't warn me again" on the invalid-keybox warning.
+const NO_INVALID_WARN_KEY = "teesim.keybox.noInvalidWarn";
 
 export function create(mount) {
   let files = [];
   let importName = "";      // the filename the pending import will be written as
   let importContent = "";   // the chosen file's text, read in the browser
+  let fileName = "";        // the picked file's own name, shown in the file box
+  let check = null;         // the daemon's validity verdict for importContent (see keybox-view.js)
+  let checkPromise = null;  // the in-flight check, so Import can wait for its verdict
+  let checkSeq = 0;         // drops a stale verdict when a second file is picked mid-check
   let error = null;
   let sheetHost = null;     // content element inside the import sheet
   let sheetOverlay = null;  // { close } while the sheet is open
@@ -46,7 +54,40 @@ export function create(mount) {
   function renderSheet() {
     if (!sheetHost) return;
     while (sheetHost.firstChild) sheetHost.removeChild(sheetHost.firstChild);
-    sheetHost.appendChild(renderKeyboxImport({ importName, importContent, error }, actions));
+    sheetHost.appendChild(renderKeyboxImport({ importName, importContent, fileName, check, error }, actions));
+  }
+
+  // Ask the daemon to inspect the picked text (nothing is written) and turn its answer into a verdict.
+  function runCheck() {
+    const seq = ++checkSeq;
+    check = { status: "pending", issues: [] };
+    checkPromise = keyAdmin("keyboxCheck", { xml: importContent })
+      .then((data) => {
+        const { issues, warnings } = keyboxIssues(data);
+        if (issues.length) return { status: "invalid", issues };
+        return warnings.length ? { status: "unverified", issues: warnings } : { status: "valid", issues: [] };
+      })
+      .catch((e) => ({ status: "error", issues: ["Could not check this keybox: " + (e && e.message ? e.message : String(e))] }))
+      .then((verdict) => {
+        if (seq === checkSeq) { check = verdict; renderSheet(); }
+      });
+  }
+
+  // The validity details as a modal. warn:true is the pre-import warning, resolving true to import
+  // anyway (and remembering "don't warn again" when ticked); otherwise just a Close.
+  function checkDialog(warn) {
+    return new Promise((resolve) => {
+      let proceed = false;
+      const handle = openOverlay(renderKeyboxCheck(check, {
+        warn,
+        onCancel: () => handle.close(),
+        onProceed: (dontWarn) => {
+          if (dontWarn) localStorage.setItem(NO_INVALID_WARN_KEY, "1");
+          proceed = true;
+          handle.close();
+        },
+      }), { variant: "modal", label: "Keybox validity", onClose: () => resolve(proceed) });
+    });
   }
 
   async function refresh() {
@@ -58,9 +99,13 @@ export function create(mount) {
   function openImport() {
     importName = "";
     importContent = "";
+    fileName = "";
+    check = null;
+    checkPromise = null;
+    checkSeq++;
     error = null;
     sheetHost = document.createElement("div");
-    sheetHost.appendChild(renderKeyboxImport({ importName, importContent, error }, actions));
+    sheetHost.appendChild(renderKeyboxImport({ importName, importContent, fileName, check, error }, actions));
     sheetOverlay = openSheet(sheetHost, { label: "Import keybox", onClose: () => { sheetHost = null; sheetOverlay = null; } });
   }
 
@@ -112,6 +157,7 @@ export function create(mount) {
     onImport() { openImport(); },
     inspect(name) { openInspect(name); },
     close() { closeImport(); },
+    showCheck() { if (check && check.status !== "pending") checkDialog(false); },
 
     // Read the picked file entirely in the page (readAsText); no bytes touch the
     // shell here. Default the name to the file's basename unless one was typed.
@@ -120,7 +166,9 @@ export function create(mount) {
       reader.onload = () => {
         importContent = reader.result == null ? "" : String(reader.result);
         if (!importName) importName = file.name || "";
+        fileName = file.name || "";
         error = null;
+        runCheck();
         renderSheet();
       };
       reader.onerror = () => { error = "Could not read that file."; renderSheet(); };
@@ -133,6 +181,14 @@ export function create(mount) {
     },
 
     async import() {
+      // Warn before storing a keybox that will not run or pass attestation, or whose revocation
+      // could not be confirmed, unless the user opted out. A check that could not run at all
+      // ("error": the daemon was unreachable) is not proof of anything, so it does not warn.
+      if (checkPromise) await checkPromise;
+      const doubtful = check && (check.status === "invalid" || check.status === "unverified");
+      if (doubtful && !localStorage.getItem(NO_INVALID_WARN_KEY)) {
+        if (!(await checkDialog(true))) return;
+      }
       let r = await importKeybox(importName, importContent, files);
       if (!r.ok && r.exists) {
         if (!(await confirmDialog(`Overwrite existing keybox "${r.name}"?`))) return;

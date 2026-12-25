@@ -458,6 +458,8 @@ object KeyAdmin {
                                 query["name"] ?: error("name required"),
                                 query["refresh"] == "1",
                             )
+                        method == "POST" && path == "/keybox/check" ->
+                            KeyboxInspector.check(requestBody)
                         method == "GET" && path == "/canary" -> Updater.status()
                         method == "POST" && path == "/canary/install" ->
                             Updater.install(

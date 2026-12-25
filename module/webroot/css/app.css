@@ -134,6 +134,21 @@
 .input.invalid { border-color: var(--danger); }
 select.input { appearance: none; }
 input[type="file"].input { padding: 8px 10px; }
+/* The keybox import's file box: "Choose file" on the left, the picked name, the validity marker on the right. */
+.filebox { display: flex; align-items: center; gap: 10px; padding: 4px 6px 4px 4px; }
+.filebox-pick { position: relative; overflow: hidden; flex: none; min-height: 36px; display: inline-flex; align-items: center; }
+.filebox-pick:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.filebox-input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
+.filebox-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.filebox-check { flex: none; width: 28px; height: 28px; border: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 800; line-height: 1; color: #fff; background: transparent; cursor: pointer; }
+.filebox-check--good { background: var(--ok); }
+.filebox-check--bad { background: var(--danger); }
+.filebox-check--unknown { background: var(--warn); }
+.filebox-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kbcheck { display: flex; flex-direction: column; gap: 12px; }
+.kbcheck-issues { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.kbcheck-dontwarn { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.kbcheck-dontwarn input { width: 18px; height: 18px; margin: 0; }
 
 .patch { display: flex; flex-direction: column; gap: 6px; }
 .quickpicks { display: flex; flex-wrap: wrap; gap: 6px; }
